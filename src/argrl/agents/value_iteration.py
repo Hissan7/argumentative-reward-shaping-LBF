@@ -1,12 +1,15 @@
-"""Exact optimal values and policy for 1-player 1-food LBF by value iteration.
-
+"""
+Exact optimal values and policy for 1-player 1-food LBF by value iteration.
 References:
 - Value iteration: Sutton & Barto (2018), Reinforcement Learning: An Introduction, 2nd ed., Sec. 4.4.
+- Shaped VI: with F = γΦ(s′) − Φ(s), V*_shaped = V* − Φ and the optimal actions are unchanged (Ng, Harada & Russell 1999, Corollary 2).
 """
 
 from __future__ import annotations
+from collections.abc import Callable
 import numpy as np
 from argrl.envs.lbf_env import State
+from argrl.shaping.potential import shaping_reward
 
 NONE, NORTH, SOUTH, WEST, EAST, LOAD = range(6)
 MOVES = {NORTH: (-1, 0), SOUTH: (1, 0), WEST: (0, -1), EAST: (0, 1)}
@@ -26,7 +29,7 @@ def enumerate_states(field_size: int = 5, max_player_level: int = 2) -> list[Sta
     ]
 
 
-# deterministic model: (s_next, reward, terminated)
+# deterministic model (s_next, reward, terminated)
 def transition(s: State, a: int, field_size: int = 5) -> tuple[State, float, bool]:
     fr, fc, fl, ar, ac, al = s
     if a == LOAD:
@@ -40,8 +43,10 @@ def transition(s: State, a: int, field_size: int = 5) -> tuple[State, float, boo
     return s, 0.0, False  # NONE, or a blocked move 
 
 
-def value_iteration(states: list[State],n_actions: int = 6,gamma: float = 0.99,tol: float = 1e-10,max_iter: int = 10_000,field_size: int = 5,) -> tuple[dict[State, float], dict[State, np.ndarray]]:
+def value_iteration(states: list[State],n_actions: int = 6,gamma: float = 0.99,tol: float = 1e-10,max_iter: int = 10_000,field_size: int = 5,phi: Callable[[State], float] | None = None,) -> tuple[dict[State, float], dict[State, np.ndarray]]:
     model = {s: [transition(s, a, field_size) for a in range(n_actions)] for s in states}
+    if phi is not None:  
+        model = {s: [(s2, r + shaping_reward(phi(s), 0.0 if term else phi(s2), gamma, term), term) for s2, r, term in model[s]] for s in states}
     V = dict.fromkeys(states, 0.0)
     for _ in range(max_iter):
         Q = {s: np.array([r + (0.0 if term else gamma * V[s2]) for s2, r, term in model[s]]) for s in states}
