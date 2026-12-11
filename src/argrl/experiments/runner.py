@@ -14,18 +14,23 @@ import pandas as pd
 from argrl.envs.lbf_env import LBFEnv
 from argrl.experiments.config import ExperimentConfig, dump_config
 from argrl.experiments.registry import AGENTS
+from argrl.shaping.argumentative import ArgumentativePotential
+from argrl.shaping.potential import PotentialShaper
 
 RESULTS = Path("results/raw")
 
 
-def run_episode(env: LBFEnv, agent, seed: int | None = None, learn: bool = True) -> dict:
+def run_episode(env: LBFEnv, agent, seed: int | None = None, learn: bool = True, shaper: PotentialShaper | None = None) -> dict:
     s, info = env.reset(seed=seed)
     env_return, length = 0.0, 0
     while True:
         a = agent.select_action(s, greedy=not learn)
         s_next, r, terminated, truncated, info = env.step(a)
         if learn:
-            agent.update(s, a, r, s_next, terminated)  # truncation still bootstraps
+            if shaper is None:
+                agent.update(s, a, r, s_next, terminated)  # truncation still bootstraps
+            else:
+                agent.update(s, a, r, s_next, terminated, shaping=shaper(s, s_next, terminated))
         env_return = env_return + info["env_reward"]
         length = length + 1
         s = s_next
@@ -54,6 +59,13 @@ def train_seed(cfg: ExperimentConfig, seed: int) -> tuple[pd.DataFrame, pd.DataF
     env_seed, agent_seed = (int(x) for x in np.random.SeedSequence(seed).generate_state(2))
     env, eval_env = LBFEnv(**asdict(cfg.env)), LBFEnv(**asdict(cfg.env))
     agent = AGENTS[cfg.agent.type](n_actions=env.n_actions, seed=agent_seed, **cfg.agent.params)
+    shaper = None
+    if (sh := cfg.shaping) is not None:
+        phi = ArgumentativePotential(
+            sh.semantics, scale=sh.scale, field_size=cfg.env.field_size,
+            max_player_level=cfg.env.max_player_level, detour=sh.detour,
+        )
+        shaper = PotentialShaper(phi, agent.gamma)  # same γ as the agent (D30)
     ev = cfg.eval
     eval_seeds = range(ev.seed_start, ev.seed_start + ev.episodes)
 
@@ -66,7 +78,7 @@ def train_seed(cfg: ExperimentConfig, seed: int) -> tuple[pd.DataFrame, pd.DataF
         if ep == cfg.n_episodes:
             break
         epsilon = agent.epsilon  # the value used during this episode
-        row = run_episode(env, agent, seed=env_seed if ep == 0 else None)
+        row = run_episode(env, agent, seed=env_seed if ep == 0 else None, shaper=shaper)
         rows.append({"episode": ep, **row, "epsilon": epsilon})
 
     extra = {"env_seed": env_seed, "agent_seed": agent_seed}
